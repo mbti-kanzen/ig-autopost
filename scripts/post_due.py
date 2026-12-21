@@ -14,6 +14,7 @@
   IG_USER_ID       InstagramアカウントのID（EAA…型のトークンのとき使う。既定は @16type_kanzen_manual）
   IG_API_VERSION   既定 v27.0
   LEAD_MINUTES     予約時刻の何分前から準備を始めるか（既定 25）
+  WAIT_MAX_MINUTES --wait で最大何分先の予約まで待つか（既定 330。GitHubの1回の上限6時間より短くする）
   LATE_HOURS       予約時刻を何時間過ぎても投稿するか（既定 3。過ぎたらスキップして記録）
 
 使い方:
@@ -21,6 +22,7 @@
   python scripts/post_due.py --dry-run       # 次の1本の入れ物を作って FINISHED まで確認。公開はしない
   python scripts/post_due.py --id <ID> --now # 指定の1本を今すぐ公開（手動テスト用）
   python scripts/post_due.py --check         # トークンとアカウントの確認だけ
+  python scripts/post_due.py --wait          # 次の予約が近ければ、準備を始める時刻まで待つ（投稿はしない）
 """
 import argparse
 import csv
@@ -206,6 +208,27 @@ def pick(rows, state, now, lead, late):
     return None
 
 
+def wait_for_next(rows, state, now, lead, late, max_wait):
+    """次の予約の準備を始める時刻まで、何秒待つかを返す（0＝待たない）。
+    GitHubの定期実行は数時間おきにしか動かないことがあるので、早めに起動した回が待って間に合わせる。"""
+    for r in rows:
+        if state.get(r["id"], {}).get("status") in ("published", "skipped_late", "failed"):
+            continue
+        if now - r["at"] > late:
+            continue
+        wait = (r["at"] - lead - now).total_seconds()
+        if wait <= 0:
+            log(f"もう時刻が来ています: {r['id']}")
+            return 0
+        if wait > max_wait.total_seconds():
+            log(f"次の予約 {r['id']}（{r['at']:%m/%d %H:%M}）はまだ先なので待ちません")
+            return 0
+        log(f"次の予約 {r['id']}（{r['at']:%m/%d %H:%M}）の準備まで {int(wait // 60)} 分待ちます")
+        return wait
+    log("残っている予約はありません")
+    return 0
+
+
 def main():
     load_dotenv()
     ap = argparse.ArgumentParser()
@@ -213,7 +236,15 @@ def main():
     ap.add_argument("--id")
     ap.add_argument("--now", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--wait", action="store_true")
     a = ap.parse_args()
+    if a.wait:  # トークンは使わない
+        time.sleep(wait_for_next(
+            read_queue(), read_state(), datetime.now(JST),
+            timedelta(minutes=int(os.environ.get("LEAD_MINUTES", "25"))),
+            timedelta(hours=float(os.environ.get("LATE_HOURS", "3"))),
+            timedelta(minutes=int(os.environ.get("WAIT_MAX_MINUTES", "330")))))
+        return
     if not _token():
         sys.exit("IG_ACCESS_TOKEN が見つかりません")
 

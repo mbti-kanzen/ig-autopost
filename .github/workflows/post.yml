@@ -2,8 +2,13 @@ name: Instagram自動投稿
 
 on:
   schedule:
-    # 15分ごとに起動（UTC）。予約時刻の25分前〜3時間後の投稿を1本処理する
+    # 15分ごとに起動の予定（UTC）。実際は数時間おきになることがあるので、
+    # 起動した回が「次の予約の25分前」まで待ってから（最長5時間半）投稿する
     - cron: "2,17,32,47 * * * *"
+  # 予約表や処理を更新したときも、すぐ1回動かす（記録の自動保存では動かない）
+  push:
+    branches: [main]
+    paths: ["queue/queue.csv", "scripts/post_due.py", ".github/workflows/post.yml"]
   workflow_dispatch:
     inputs:
       mode:
@@ -19,13 +24,37 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: instagram-post
-  cancel-in-progress: false
-
 jobs:
-  post:
+  # 次の予約が近ければ待つ。手動実行のときは待たない
+  wait:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    concurrency:
+      group: instagram-wait
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: |
+            queue
+            scripts
+            state
+      - name: 次の予約まで待つ
+        env:
+          TZ: Asia/Tokyo
+        run: python3 scripts/post_due.py --wait
+
+  post:
+    needs: wait
+    if: ${{ !cancelled() && (needs.wait.result == 'success' || needs.wait.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: instagram-post
+      cancel-in-progress: false
     timeout-minutes: 50
     env:
       IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
