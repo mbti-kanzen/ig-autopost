@@ -25,9 +25,9 @@ permissions:
   contents: write
 
 jobs:
-  # 次の予約が近ければ待つ。手動実行のときは待たない
+  # 次の予約が近ければ待つ。手動の check / dry-run / now のときは待たない
   wait:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.mode == 'auto'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     permissions:
@@ -52,6 +52,9 @@ jobs:
     needs: wait
     if: ${{ !cancelled() && (needs.wait.result == 'success' || needs.wait.result == 'skipped') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
     concurrency:
       group: instagram-post
       cancel-in-progress: false
@@ -85,4 +88,21 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m "投稿の記録を更新"
             for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
+          fi
+      # 5時間半以内に次の予約があれば、待ち受けを自分で起動する（定期実行の間隔に頼らない）。
+      # 記録をGitHubに保存できていないときは、二重投稿を防ぐため起動しない
+      - name: 次の予約につなぐ
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || github.event.inputs.mode == 'auto') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch -q origin main
+          if ! git diff --quiet origin/main -- state/posted.json; then
+            echo "記録がまだ保存されていないため、つなぎません"
+            exit 0
+          fi
+          NEXT="$(python scripts/post_due.py --has-next)"
+          echo "近くに次の予約: $NEXT"
+          if [ "$NEXT" = "yes" ]; then
+            gh workflow run post.yml --repo "$GITHUB_REPOSITORY" --ref main -f mode=auto
           fi

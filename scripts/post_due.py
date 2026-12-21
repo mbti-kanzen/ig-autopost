@@ -22,6 +22,7 @@
   python scripts/post_due.py --dry-run       # 次の1本の入れ物を作って FINISHED まで確認。公開はしない
   python scripts/post_due.py --id <ID> --now # 指定の1本を今すぐ公開（手動テスト用）
   python scripts/post_due.py --check         # トークンとアカウントの確認だけ
+  python scripts/post_due.py --has-next      # 待てる範囲に次の予約があれば yes、なければ no と出す
   python scripts/post_due.py --wait          # 次の予約が近ければ、準備を始める時刻まで待つ（投稿はしない）
 """
 import argparse
@@ -229,6 +230,12 @@ def wait_for_next(rows, state, now, lead, late, max_wait):
     return 0
 
 
+def has_next(rows, state, now, lead, late, max_wait):
+    """まだ処理していない予約が、--wait で待てる範囲にあるか。"""
+    return any(state.get(r["id"], {}).get("status") not in ("published", "skipped_late", "failed")
+               and now - r["at"] <= late and r["at"] - lead - now <= max_wait for r in rows)
+
+
 def main():
     load_dotenv()
     ap = argparse.ArgumentParser()
@@ -237,13 +244,17 @@ def main():
     ap.add_argument("--now", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--wait", action="store_true")
+    ap.add_argument("--has-next", action="store_true")
     a = ap.parse_args()
-    if a.wait:  # トークンは使わない
-        time.sleep(wait_for_next(
-            read_queue(), read_state(), datetime.now(JST),
-            timedelta(minutes=int(os.environ.get("LEAD_MINUTES", "25"))),
-            timedelta(hours=float(os.environ.get("LATE_HOURS", "3"))),
-            timedelta(minutes=int(os.environ.get("WAIT_MAX_MINUTES", "330")))))
+    if a.wait or a.has_next:  # トークンは使わない
+        args = (read_queue(), read_state(), datetime.now(JST),
+                timedelta(minutes=int(os.environ.get("LEAD_MINUTES", "25"))),
+                timedelta(hours=float(os.environ.get("LATE_HOURS", "3"))),
+                timedelta(minutes=int(os.environ.get("WAIT_MAX_MINUTES", "330"))))
+        if a.has_next:
+            print("yes" if has_next(*args) else "no")
+        else:
+            time.sleep(wait_for_next(*args))
         return
     if not _token():
         sys.exit("IG_ACCESS_TOKEN が見つかりません")
