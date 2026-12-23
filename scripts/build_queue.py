@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MEDIA = ROOT / "docs" / "media"
 CAPTIONS = ROOT / "queue" / "captions"
 QUEUE = ROOT / "queue" / "queue.csv"
-FIELDS = ["id", "publish_at", "video", "cover", "caption", "title", "ai"]
+FIELDS = ["id", "publish_at", "video", "cover", "caption", "title", "ai", "type"]
 
 
 def make_id(year, name, hhmm):
@@ -70,7 +70,7 @@ def main():
         shutil.copyfile(src / "投稿文" / f"{name}.txt", CAPTIONS / f"{pid}.txt")
         existing[pid] = {"id": pid, "publish_at": f"{a.year}-{md}T{hm}:00+09:00",
                          "video": f"{pid}.mp4", "cover": cover, "caption": f"{pid}.txt",
-                         "title": name, "ai": ""}   # AI生成の表示を付ける投稿は、あとで 1 にする
+                         "title": name, "ai": "", "type": ""}   # AI生成の表示を付ける投稿は、あとで ai を 1 にする。type が空＝リール
         added += 1
 
     rows = sorted(existing.values(), key=lambda r: r["publish_at"])

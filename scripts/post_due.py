@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Instagram リール自動投稿（Instagram API with Instagram Login）
+"""Instagram 自動投稿：リール・カルーセル・ストーリーズ（Instagram API with Instagram Login）
 
 予約表 queue/queue.csv を読み、時刻が来た（または20分以内に来る）投稿を1本だけ処理する。
-1. 動画のURL・投稿文・カバーを渡して「入れ物（コンテナ）」を作る
+1. 動画や画像のURL・投稿文・カバーを渡して「入れ物（コンテナ）」を作る
 2. 処理が終わる（FINISHED）まで待つ
 3. 予約時刻まで待ってから公開する（media_publish）
 結果は state/posted.json に記録する。
 予約表の ai の列が 1 の投稿には、Instagramの「AI生成」の表示（is_ai_generated）を付ける。
+予約表の type の列で形式を決める（空なら reel）。
+  reel      リール。video に動画1つ
+  carousel  カルーセル（横にめくる画像）。video に画像を | でつないで2〜20枚
+  story     ストーリーズ（24時間で消える）。video に動画か画像を1つ。投稿文は付かない
 
 必要な環境変数:
   IG_ACCESS_TOKEN  長期アクセストークン（GitHubではSecretsに入れる。ローカルでは .env）
@@ -165,9 +169,57 @@ def is_ai(row):
     return (row.get("ai") or "").strip().lower() in ("1", "true", "yes")
 
 
-def create_container(user_id, row):
+def kind(row):
+    """投稿の形式。type の列がない・空ならリール（これまでの行）"""
+    return (row.get("type") or "").strip().lower() or "reel"
+
+
+def read_caption(row):
+    return (CAPTIONS / row["caption"]).read_text(encoding="utf-8").strip()
+
+
+def create_carousel(user_id, row):
+    """画像1枚ずつの入れ物を作ってから、まとめの入れ物を作る"""
     base = public_base()
-    caption = (CAPTIONS / row["caption"]).read_text(encoding="utf-8").strip()
+    files = [f.strip() for f in row["video"].split("|") if f.strip()]
+    if not 2 <= len(files) <= 20:
+        raise ApiError(f"カルーセルの画像は2〜20枚です（いま{len(files)}枚）")
+    caption = read_caption(row)
+    children = []
+    for n, f in enumerate(files, 1):
+        log(f"画像の入れ物を作成: {n}/{len(files)}  {f}")
+        children.append(call("POST", f"{user_id}/media",
+                             {"image_url": f"{base}/media/{f}", "is_carousel_item": "true"})["id"])
+    for c in children:
+        wait_finished(c)
+    params = {"media_type": "CAROUSEL", "children": ",".join(children), "caption": caption}
+    if is_ai(row):  # 表示は、まとめの入れ物だけに付ける（画像1枚ずつに付けるとエラーになる）
+        params["is_ai_generated"] = "true"
+        log("AI生成の表示: 付ける")
+    log(f"まとめの入れ物を作成: {row['id']}（画像{len(children)}枚）")
+    return call("POST", f"{user_id}/media", params)["id"]
+
+
+def create_story(user_id, row):
+    if is_ai(row):
+        raise ApiError("AI映像のストーリーズは、AI生成の表示を付けられるか未確認のため出しません")
+    f = row["video"].strip()
+    key = "image_url" if f.lower().endswith((".jpg", ".jpeg")) else "video_url"
+    params = {"media_type": "STORIES", key: f"{public_base()}/media/{f}"}
+    log(f"ストーリーズの入れ物を作成: {row['id']}  {key}={params[key]}")
+    return call("POST", f"{user_id}/media", params)["id"]
+
+
+def create_container(user_id, row):
+    k = kind(row)
+    if k == "carousel":
+        return create_carousel(user_id, row)
+    if k == "story":
+        return create_story(user_id, row)
+    if k != "reel":
+        raise ApiError(f"予約表の type が正しくありません: {k}")
+    base = public_base()
+    caption = read_caption(row)
     params = {
         "media_type": "REELS",
         "video_url": f"{base}/media/{row['video']}",
@@ -192,9 +244,9 @@ def wait_finished(container_id, limit_sec=600):
         if code == "FINISHED":
             return
         if code in ("ERROR", "EXPIRED"):
-            raise ApiError(f"動画の処理に失敗: {st}")
+            raise ApiError(f"動画・画像の処理に失敗: {st}")
         if time.time() - start > limit_sec:
-            raise ApiError("動画の処理が10分以内に終わりませんでした")
+            raise ApiError("動画・画像の処理が10分以内に終わりませんでした")
         time.sleep(20)
 
 
@@ -298,12 +350,12 @@ def main():
         write_state(state)
         return
 
-    log(f"対象: {row['id']}（予約 {row['at']:%m/%d %H:%M}）")
+    log(f"対象: {row['id']}（予約 {row['at']:%m/%d %H:%M}・{kind(row)}）")
     try:
         cid = create_container(user_id, row)
         wait_finished(cid)
         if a.dry_run:
-            log("ドライラン：入れ物の作成と動画の処理まで成功。公開はしていません（入れ物は24時間で自動で消えます）")
+            log("ドライラン：入れ物の作成と、動画・画像の処理まで成功。公開はしていません（入れ物は24時間で自動で消えます）")
             return
         if not a.now:
             wait = (row["at"] - datetime.now(JST)).total_seconds()
