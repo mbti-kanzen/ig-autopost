@@ -12,6 +12,7 @@
               もう docs/media にあるものを使うときは media:<ファイル名>
   caption     投稿文のテキスト（story は空にする）
   title       予約表に出す名前
+  cover       リールの表紙のJPEG（なくてもよい）
 同じIDがもう予約表にあるときは止まる（投稿ずみの行を書きかえないため）。
 """
 import argparse
@@ -65,6 +66,13 @@ def main():
             if not src.is_file():
                 sys.exit(f"{pid}: ファイルがありません: {src}")
             names.append(name)
+        cover = ""
+        if (p.get("cover") or "").strip():
+            src = base / p["cover"]
+            if t != "reel" or src.suffix.lower() != ".jpg" or not src.is_file():
+                sys.exit(f"{pid}: 表紙はリールだけ・.jpg だけです: {src}")
+            cover = f"{pid}.jpg"
+            copies.append((src, MEDIA / cover))
         cap = ""
         if t != "story":
             cap = f"{pid}.txt"
@@ -76,7 +84,7 @@ def main():
             sys.exit(f"{pid}: ストーリーズに投稿文は付けられません")
         ids.add(pid)
         times.add(when)
-        new.append({"id": pid, "publish_at": when, "video": "|".join(names), "cover": "",
+        new.append({"id": pid, "publish_at": when, "video": "|".join(names), "cover": cover,
                     "caption": cap, "title": p["title"], "ai": "", "type": "" if t == "reel" else t})
         print(f"{when[5:16]}  {t:8}  {p['title']}")
     if not a.write:
