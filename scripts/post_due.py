@@ -6,6 +6,7 @@
 2. 処理が終わる（FINISHED）まで待つ
 3. 予約時刻まで待ってから公開する（media_publish）
 結果は state/posted.json に記録する。
+予約表の ai の列が 1 の投稿には、Instagramの「AI生成」の表示（is_ai_generated）を付ける。
 
 必要な環境変数:
   IG_ACCESS_TOKEN  長期アクセストークン（GitHubではSecretsに入れる。ローカルでは .env）
@@ -20,6 +21,7 @@
 使い方:
   python scripts/post_due.py                 # 通常（GitHub Actions から15分ごと）
   python scripts/post_due.py --dry-run       # 次の1本の入れ物を作って FINISHED まで確認。公開はしない
+  python scripts/post_due.py --dry-run --id <ID>  # 指定の1本で同じ確認をする。公開はしない
   python scripts/post_due.py --id <ID> --now # 指定の1本を今すぐ公開（手動テスト用）
   python scripts/post_due.py --check         # トークンとアカウントの確認だけ
   python scripts/post_due.py --has-next      # 待てる範囲に次の予約があれば yes、なければ no と出す
@@ -158,6 +160,11 @@ def report_token_expiry():
     log(f"トークンの有効性: is_valid={d.get('is_valid')} type={d.get('type')}")
 
 
+def is_ai(row):
+    """予約表の ai の列が 1 なら、AI生成の表示を付ける（列がない・空なら付けない）"""
+    return (row.get("ai") or "").strip().lower() in ("1", "true", "yes")
+
+
 def create_container(user_id, row):
     base = public_base()
     caption = (CAPTIONS / row["caption"]).read_text(encoding="utf-8").strip()
@@ -169,6 +176,9 @@ def create_container(user_id, row):
     }
     if row.get("cover"):
         params["cover_url"] = f"{base}/media/{row['cover']}"
+    if is_ai(row):
+        params["is_ai_generated"] = "true"
+        log("AI生成の表示: 付ける")
     log(f"入れ物を作成: {row['id']}  video_url={params['video_url']}")
     return call("POST", f"{user_id}/media", params)["id"]
 
@@ -304,7 +314,16 @@ def main():
         state[row["id"]] = {"status": "published", "media_id": media_id,
                             "at": datetime.now(JST).isoformat()}
         log(f"公開しました: {row['id']}  media_id={media_id}")
+        if is_ai(row):
+            try:  # 表示が付いたかを見るだけ。失敗しても投稿の記録には影響させない
+                got = call("GET", media_id, {"fields": "is_ai_generated"})
+                log(f"AI生成の表示の確認: {got.get('is_ai_generated')}")
+            except Exception as e:
+                log(f"AI生成の表示は確認できませんでした（{str(e)[:120]}）")
     except ApiError as e:
+        if a.dry_run:  # 試しただけなので、失敗の回数に数えない
+            log(f"ドライラン失敗: {e}")
+            sys.exit(1)
         s = state.get(row["id"], {})
         tries = s.get("tries", 0) + 1
         state[row["id"]] = {"status": "failed" if tries >= 2 else "retry", "tries": tries,

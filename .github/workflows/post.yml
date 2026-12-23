@@ -12,13 +12,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "auto=通常 / dry-run=次の1本を公開せずに確認 / check=アカウント確認 / now=指定IDを今すぐ公開"
+        description: "auto=通常 / dry-run=次の1本（idを書けばその1本）を公開せずに確認 / check=アカウント確認 / now=指定IDを今すぐ公開"
         required: true
         default: dry-run
         type: choice
         options: [auto, dry-run, check, now]
       id:
-        description: "mode=now のときの投稿ID（queue.csv の id）"
+        description: "mode=now・dry-run のときの投稿ID（queue.csv の id）"
         required: false
 
 permissions:
@@ -71,11 +71,13 @@ jobs:
         with:
           python-version: "3.12"
       - name: 投稿
+        env:
+          POST_ID: ${{ github.event.inputs.id }}
         run: |
           MODE="${{ github.event.inputs.mode || 'auto' }}"
           case "$MODE" in
             auto)    python scripts/post_due.py ;;
-            dry-run) python scripts/post_due.py --dry-run ;;
+            dry-run) python scripts/post_due.py --dry-run ${POST_ID:+--id "$POST_ID"} ;;
             check)   python scripts/post_due.py --check ;;
             now)     python scripts/post_due.py --id "${{ github.event.inputs.id }}" --now ;;
           esac
